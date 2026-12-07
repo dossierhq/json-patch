@@ -4,14 +4,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 
 const PLUGIN = fileURLToPath(new URL("./docblocks.ts", import.meta.url));
 const OXLINT = fileURLToPath(new URL("../../../node_modules/.bin/oxlint", import.meta.url));
 
-// Each test starts a real oxlint, which loads the plugin cold: well past vitest's 5 s default on a
-// loaded runner. A hung oxlint is killed at 20 s, so the test fails with the spawn's own error.
-vi.setConfig({ testTimeout: 30_000 });
+// A hung oxlint is killed before the test timeout (vitest.config.ts), so the test fails with the
+// spawn's own error.
 const OXLINT_TIMEOUT_MS = 20_000;
 
 /**
