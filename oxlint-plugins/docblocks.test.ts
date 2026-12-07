@@ -44,9 +44,11 @@ function flaggedLines(source: string): number[] {
   const report = JSON.parse(output) as {
     diagnostics: { code: string; labels: { span: { line: number } }[] }[];
   };
-  return report.diagnostics
-    .filter((d) => d.code.includes("no-stacked-docblocks"))
-    .map((d) => d.labels[0]!.span.line);
+  // Only this rule is on, so any other diagnostic (a parse error, a rule that threw) means the
+  // rule didn't run as intended: fail rather than filter it away.
+  const others = report.diagnostics.filter((d) => d.code !== "json-patch(no-stacked-docblocks)");
+  assert.deepEqual(others, []);
+  return report.diagnostics.map((d) => d.labels[0]!.span.line);
 }
 
 test("flags a docblock left above a declaration inserted with its own docblock", () => {
