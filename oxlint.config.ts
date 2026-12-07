@@ -1,6 +1,14 @@
+import { fileURLToPath } from "node:url";
+
 export default {
   plugins: ["typescript", "unicorn", "oxc", "vitest", "import"],
-  jsPlugins: ["eslint-plugin-turbo"],
+  jsPlugins: [
+    "eslint-plugin-turbo",
+    {
+      name: "json-patch",
+      specifier: fileURLToPath(new URL("./oxlint-plugins/docblocks.js", import.meta.url)),
+    },
+  ],
   options: { reportUnusedDisableDirectives: "error", typeAware: true },
   rules: {
     "eslint/no-unused-vars": [
@@ -21,6 +29,8 @@ export default {
     // marked with an explicit `oxlint-disable-next-line` directive instead.
     "typescript/no-floating-promises": "warn",
     "turbo/no-undeclared-env-vars": "error",
+    // Our own rules (oxlint-plugins/, tested by `pnpm test:oxlint-plugins`).
+    "json-patch/no-stacked-docblocks": "error",
     "typescript/require-await": "error",
     "typescript/return-await": ["error", "error-handling-correctness-only"],
     "typescript/no-unsafe-argument": "error",

@@ -3,8 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "turbo run --continue=dependencies-successful lint check-types build test && pnpm fallow:gate && pnpm check-types:scripts",
-    "ci:build": "mkdir -p .turbo && turbo run --continue=dependencies-successful --concurrency=2 lint check-types build test --summarize=true --profile=.turbo/profile.json && pnpm check-types:scripts",
+    "build": "turbo run --continue=dependencies-successful lint check-types build test && pnpm fallow:gate && pnpm check-types:scripts && pnpm test:oxlint-plugins",
+    "ci:build": "mkdir -p .turbo && turbo run --continue=dependencies-successful --concurrency=2 lint check-types build test --summarize=true --profile=.turbo/profile.json && pnpm check-types:scripts && pnpm test:oxlint-plugins",
     "lint": "turbo run lint",
     "test": "turbo run test",
     "lint:staged": "lint-staged",
@@ -22,7 +22,8 @@
     "mutate": "pnpm -r mutate",
     "changeset:add": "changeset",
     "changeset:bump-version": "changeset version",
-    "changeset:build-and-publish": "turbo run lint check-types build test && changeset publish"
+    "changeset:build-and-publish": "turbo run lint check-types build test && changeset publish",
+    "test:oxlint-plugins": "node --test oxlint-plugins/*.test.ts"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",

@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const PLUGIN = fileURLToPath(new URL("./docblocks.js", import.meta.url));
+const OXLINT = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
+
+/** Runs the real oxlint with only `no-stacked-docblocks` on `source`, and returns the lines it flags. */
+function flaggedLines(source: string): number[] {
+  const dir = mkdtempSync(join(tmpdir(), "no-stacked-docblocks-"));
+  writeFileSync(
+    join(dir, ".oxlintrc.json"),
+    JSON.stringify({
+      plugins: [],
+      jsPlugins: [{ name: "json-patch", specifier: PLUGIN }],
+      rules: { "json-patch/no-stacked-docblocks": "error" },
+    }),
+  );
+  writeFileSync(join(dir, "fixture.ts"), source);
+  let output: string;
+  try {
+    output = execFileSync(OXLINT, ["-c", ".oxlintrc.json", "--format", "json", "fixture.ts"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+  } catch (error) {
+    // oxlint exits 1 when it reports an error; its JSON is still on stdout.
+    output = (error as { stdout: string }).stdout;
+  }
+  const report = JSON.parse(output) as {
+    diagnostics: { code: string; labels: { span: { line: number } }[] }[];
+  };
+  return report.diagnostics
+    .filter((d) => d.code.includes("no-stacked-docblocks"))
+    .map((d) => d.labels[0]!.span.line);
+}
+
+test("flags a docblock left above a declaration inserted with its own docblock", () => {
+  const source = [
+    "/** Does a. */",
+    "/** The limit. */",
+    "const LIMIT = 1;",
+    "export function a() { return LIMIT; }",
+  ].join("\n");
+  assert.deepEqual(flaggedLines(source), [1]);
+});
+
+test("flags stacked docblocks on a class member and in an object literal", () => {
+  const source = [
+    "export class A {",
+    "  /**",
+    "   * Does b.",
+    "   */",
+    "  /** Does c. */",
+    "  c() {}",
+    "}",
+    "export const o = {",
+    "  /** Does d. */",
+    "  /** Does e. */",
+    "  e() {},",
+    "};",
+  ].join("\n");
+  assert.deepEqual(flaggedLines(source), [2, 9]);
+});
+
+test("leaves a file header apart from the first docblock, and line comments, alone", () => {
+  const source = [
+    "/** What this module is for. */",
+    "",
+    "/** Does a. */",
+    "export function a() {}",
+    "// A note.",
+    "/** Does b. */",
+    "export function b() {}",
+    "/* not a docblock */",
+    "/** Does c. */",
+    "export function c() {}",
+    "/** Does d. */ /** Does e. */",
+    "export function e() {}",
+  ].join("\n");
+  assert.deepEqual(flaggedLines(source), []);
+});
