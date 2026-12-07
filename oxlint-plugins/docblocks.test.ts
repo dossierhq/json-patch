@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -15,24 +15,31 @@ const OXLINT = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.
  */
 function flaggedLines(source: string): number[] {
   const dir = mkdtempSync(join(tmpdir(), "no-stacked-docblocks-"));
-  writeFileSync(
-    join(dir, ".oxlintrc.json"),
-    JSON.stringify({
-      plugins: [],
-      jsPlugins: [{ name: "json-patch", specifier: PLUGIN }],
-      rules: { "json-patch/no-stacked-docblocks": "error" },
-    }),
-  );
-  writeFileSync(join(dir, "fixture.ts"), source);
   let output: string;
   try {
-    output = execFileSync(OXLINT, ["-c", ".oxlintrc.json", "--format", "json", "fixture.ts"], {
-      cwd: dir,
-      encoding: "utf8",
-    });
-  } catch (error) {
-    // oxlint exits 1 when it reports an error; its JSON is still on stdout.
-    output = (error as { stdout: string }).stdout;
+    writeFileSync(
+      join(dir, ".oxlintrc.json"),
+      JSON.stringify({
+        plugins: [],
+        jsPlugins: [{ name: "json-patch", specifier: PLUGIN }],
+        rules: { "json-patch/no-stacked-docblocks": "error" },
+      }),
+    );
+    writeFileSync(join(dir, "fixture.ts"), source);
+    try {
+      output = execFileSync(OXLINT, ["-c", ".oxlintrc.json", "--format", "json", "fixture.ts"], {
+        cwd: dir,
+        encoding: "utf8",
+      });
+    } catch (error) {
+      // oxlint exits 1 when it reports an error; its JSON is still on stdout. Anything else (a
+      // missing binary, a config or plugin that fails to load) is a real failure.
+      const { status, stdout } = error as { status?: number | null; stdout?: string };
+      if (status !== 1 || !stdout) throw error;
+      output = stdout;
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
   const report = JSON.parse(output) as {
     diagnostics: { code: string; labels: { span: { line: number } }[] }[];
