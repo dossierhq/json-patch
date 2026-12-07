@@ -3,7 +3,7 @@
   "entry": [
     "packages/json-patch/oxlint.config.ts",
     // The root oxlint.config.ts loads these by path (jsPlugins).
-    "oxlint-plugins/*.js",
+    "oxlint-plugins/docblocks.ts",
     "packages/json-patch/vitest.stryker.config.ts"
   ],
   "health": {

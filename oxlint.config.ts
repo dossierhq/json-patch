@@ -6,7 +6,7 @@ export default {
     "eslint-plugin-turbo",
     {
       name: "json-patch",
-      specifier: fileURLToPath(new URL("./oxlint-plugins/docblocks.js", import.meta.url)),
+      specifier: fileURLToPath(new URL("./oxlint-plugins/docblocks.ts", import.meta.url)),
     },
   ],
   options: { reportUnusedDisableDirectives: "error", typeAware: true },

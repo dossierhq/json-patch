@@ -6,10 +6,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const PLUGIN = fileURLToPath(new URL("./docblocks.js", import.meta.url));
+const PLUGIN = fileURLToPath(new URL("./docblocks.ts", import.meta.url));
 const OXLINT = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
 
-/** Runs the real oxlint with only `no-stacked-docblocks` on `source`, and returns the lines it flags. */
+/**
+ * Runs the real oxlint with only `no-stacked-docblocks` on `source`, and returns the lines it
+ * flags.
+ */
 function flaggedLines(source: string): number[] {
   const dir = mkdtempSync(join(tmpdir(), "no-stacked-docblocks-"));
   writeFileSync(

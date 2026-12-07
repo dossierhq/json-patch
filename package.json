@@ -23,7 +23,7 @@
     "changeset:add": "changeset",
     "changeset:bump-version": "changeset version",
     "changeset:build-and-publish": "turbo run lint check-types build test && changeset publish",
-    "test:oxlint-plugins": "node --test oxlint-plugins/*.test.ts"
+    "test:oxlint-plugins": "tsc -p oxlint-plugins/tsconfig.json && node --test oxlint-plugins/*.test.ts"
   },
   "devDependencies": {
     "@changesets/cli": "^3.0.3",
