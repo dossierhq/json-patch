@@ -1,13 +1,13 @@
-import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { expect, test } from "vitest";
+
 const PLUGIN = fileURLToPath(new URL("./docblocks.ts", import.meta.url));
-const OXLINT = fileURLToPath(new URL("../node_modules/.bin/oxlint", import.meta.url));
+const OXLINT = fileURLToPath(new URL("../../../node_modules/.bin/oxlint", import.meta.url));
 
 /**
  * Runs the real oxlint with only `no-stacked-docblocks` on `source`, and returns the lines it
@@ -47,7 +47,7 @@ function flaggedLines(source: string): number[] {
   // Only this rule is on, so any other diagnostic (a parse error, a rule that threw) means the
   // rule didn't run as intended: fail rather than filter it away.
   const others = report.diagnostics.filter((d) => d.code !== "json-patch(no-stacked-docblocks)");
-  assert.deepEqual(others, []);
+  expect(others).toEqual([]);
   return report.diagnostics.map((d) => d.labels[0]!.span.line);
 }
 
@@ -58,7 +58,7 @@ test("flags a docblock left above a declaration inserted with its own docblock",
     "const LIMIT = 1;",
     "export function a() { return LIMIT; }",
   ].join("\n");
-  assert.deepEqual(flaggedLines(source), [1]);
+  expect(flaggedLines(source)).toEqual([1]);
 });
 
 test("flags stacked docblocks on a class member and in an object literal", () => {
@@ -76,7 +76,7 @@ test("flags stacked docblocks on a class member and in an object literal", () =>
     "  e() {},",
     "};",
   ].join("\n");
-  assert.deepEqual(flaggedLines(source), [2, 9]);
+  expect(flaggedLines(source)).toEqual([2, 9]);
 });
 
 test("leaves a file header apart from the first docblock, and line comments, alone", () => {
@@ -94,5 +94,5 @@ test("leaves a file header apart from the first docblock, and line comments, alo
     "/** Does d. */ /** Does e. */",
     "export function e() {}",
   ].join("\n");
-  assert.deepEqual(flaggedLines(source), []);
+  expect(flaggedLines(source)).toEqual([]);
 });

@@ -24,7 +24,7 @@
       "inputs": [
         "$TURBO_DEFAULT$",
         "$TURBO_ROOT$/oxlint.config.ts",
-        "$TURBO_ROOT$/oxlint-plugins/**",
+        "$TURBO_ROOT$/packages/oxlint-plugin/src/**",
         "$TURBO_ROOT$/ast-grep-rules/**"
       ]
     },
