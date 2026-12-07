@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 const PLUGIN = fileURLToPath(new URL("./docblocks.ts", import.meta.url));
 const OXLINT = fileURLToPath(new URL("../../../node_modules/.bin/oxlint", import.meta.url));
+
+// Each test starts a real oxlint, which loads the plugin cold: well past vitest's 5 s default on a
+// loaded runner. A hung oxlint is killed at 20 s, so the test fails with the spawn's own error.
+vi.setConfig({ testTimeout: 30_000 });
+const OXLINT_TIMEOUT_MS = 20_000;
 
 /**
  * Runs the real oxlint with only `no-stacked-docblocks` on `source`, and returns the lines it
@@ -30,6 +35,7 @@ function flaggedLines(source: string): number[] {
       output = execFileSync(OXLINT, ["-c", ".oxlintrc.json", "--format", "json", "fixture.ts"], {
         cwd: dir,
         encoding: "utf8",
+        timeout: OXLINT_TIMEOUT_MS,
       });
     } catch (error) {
       // oxlint exits 1 when it reports an error; its JSON is still on stdout. Anything else (a
