@@ -6,7 +6,9 @@ export default {
     "eslint-plugin-turbo",
     {
       name: "json-patch",
-      specifier: fileURLToPath(new URL("./oxlint-plugins/docblocks.ts", import.meta.url)),
+      specifier: fileURLToPath(
+        new URL("./packages/oxlint-plugin/src/docblocks.ts", import.meta.url),
+      ),
     },
   ],
   options: { reportUnusedDisableDirectives: "error", typeAware: true },
@@ -29,7 +31,7 @@ export default {
     // marked with an explicit `oxlint-disable-next-line` directive instead.
     "typescript/no-floating-promises": "warn",
     "turbo/no-undeclared-env-vars": "error",
-    // Our own rules (oxlint-plugins/, tested by `pnpm test:oxlint-plugins`).
+    // Our own rules (packages/oxlint-plugin).
     "json-patch/no-stacked-docblocks": "error",
     "typescript/require-await": "error",
     "typescript/return-await": ["error", "error-handling-correctness-only"],
