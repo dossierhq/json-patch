@@ -30,7 +30,7 @@
     "eslint-plugin-turbo": "^2.11.13",
     "fallow": "^3.52.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.0",
+    "lint-staged": "^17.7.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
