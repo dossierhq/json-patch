@@ -27,14 +27,14 @@
   "devDependencies": {
     "@changesets/cli": "^3.1.0",
     "@types/node": "^26.6.11",
-    "eslint-plugin-turbo": "^2.11.13",
+    "eslint-plugin-turbo": "^2.11.14",
     "fallow": "^3.52.0",
     "husky": "^9.1.7",
     "lint-staged": "^17.6.0",
     "oxfmt": "^0.81.0",
     "oxlint": "^1.96.0",
     "oxlint-tsgolint": "^7.0.2009",
-    "turbo": "^2.11.13",
+    "turbo": "^2.11.14",
     "typescript": "7.0.2"
   },
   "lint-staged": {
