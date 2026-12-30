@@ -55,12 +55,21 @@ import { okValue } from "./test/results.js";
 const PROPERTY_RUNS = 2000;
 const PROPERTY_TIMEOUT_MS = propertyTimeoutMs(20_000);
 
+// The generated patches hold absence tests, so the properties opt in to them. DIFFERENTIAL
+// also runs without, where one refuses the whole patch.
+const OPTED_IN = { absenceTests: true };
+const absenceTestsArb = fc.oneof(
+  { weight: 3, arbitrary: fc.constant(true) },
+  { weight: 1, arbitrary: fc.constant(false) },
+);
+
 function run(
   document: unknown,
   patch: unknown,
   limits?: Partial<JsonPatchLimits>,
+  absenceTests = true,
 ): JsonPatchResult<JsonValue> {
-  const parsed = parsePatch(patch, limits);
+  const parsed = parsePatch(patch, limits, { absenceTests });
   return parsed.ok ? applyPatch(document as JsonValue, parsed.value, limits) : parsed;
 }
 
@@ -112,11 +121,14 @@ test(
   () => {
     const fingerprint = prototypeFingerprint();
     fc.assert(
-      fc.property(scenarioArb, ({ document, patch }) => {
+      fc.property(scenarioArb, absenceTestsArb, ({ document, patch }, absenceTests) => {
         deepFreeze(document);
         const before = toTree(document);
         expect(before).toBeDefined();
-        expectAgreement(run(document, patch), referenceApply(before as Tree, patch));
+        expectAgreement(
+          run(document, patch, undefined, absenceTests),
+          referenceApply(before as Tree, patch, absenceTests),
+        );
         expect(
           treeEqual(toTree(document) as Tree, before as Tree),
           "the document is unchanged",
@@ -176,7 +188,7 @@ test(
   () => {
     fc.assert(
       fc.property(scenarioArb, ({ document, patch }) => {
-        const parsed = parsePatch(patch);
+        const parsed = parsePatch(patch, undefined, OPTED_IN);
         if (!parsed.ok) return;
         const first = applyPatch(document as JsonValue, parsed.value);
         const second = applyPatch(document as JsonValue, parsed.value);
@@ -222,7 +234,7 @@ test(
       fc.property(scenarioArb, tightLimitsArb, ({ document, patch }, limits) => {
         const actual = run(deepFreeze(document), patch, limits);
         if (!actual.ok && actual.error.code === "LIMIT_EXCEEDED") return;
-        expectAgreement(actual, referenceApply(toTree(document) as Tree, patch));
+        expectAgreement(actual, referenceApply(toTree(document) as Tree, patch, true));
         if (!actual.ok) return;
         const work = limits.maxApplyWork ?? Number.POSITIVE_INFINITY;
         expect(jsonCost(actual.value)).toBeLessThanOrEqual(jsonCost(document) + work);
@@ -244,7 +256,8 @@ test(
   () => {
     fc.assert(
       fc.property(scenarioArb, ({ document, patch: p1, next: p2 }) => {
-        if (!parsePatch(p1).ok || !parsePatch(p2).ok) return;
+        if (!parsePatch(p1, undefined, OPTED_IN).ok || !parsePatch(p2, undefined, OPTED_IN).ok)
+          return;
         const whole = run(document, [...p1, ...p2]);
         expect(outcome(whole)).toEqual(sequenced(run(document, p1), p2, p1.length));
       }),

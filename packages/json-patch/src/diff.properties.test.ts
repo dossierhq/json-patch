@@ -9,6 +9,7 @@ import {
   JsonPatchError,
   parsePatch,
   type JsonValue,
+  type AbsenceTest,
   type Operation,
 } from "./index.js";
 import { parsePointer } from "./pointer.js";
@@ -47,7 +48,7 @@ const PROPERTY_RUNS = 1000;
 const PROPERTY_TIMEOUT_MS = propertyTimeoutMs(20_000);
 
 function applyTo(document: unknown, patch: unknown): JsonValue | undefined {
-  const parsed = parsePatch(patch);
+  const parsed = parsePatch(patch, undefined, { absenceTests: true });
   if (!parsed.ok) return undefined;
   const applied = applyPatch(document as JsonValue, parsed.value);
   return applied.ok ? applied.value : undefined;
@@ -61,8 +62,19 @@ const pairArb: fc.Arbitrary<{ source: unknown; target: unknown }> = fc.oneof(
   })),
 );
 
-function patchOf(source: unknown, target: unknown, tests: boolean): readonly Operation[] {
-  const result = createPatch(source, target, { tests, limits: HARD_LIMITS });
+type Guarded = Operation | AbsenceTest;
+
+function patchOf(
+  source: unknown,
+  target: unknown,
+  tests: boolean,
+  absence = tests,
+): readonly Guarded[] {
+  const result = createPatch(source, target, {
+    tests,
+    absenceTests: absence,
+    limits: HARD_LIMITS,
+  });
   if (!result.ok) throw result.error;
   return result.value;
 }
@@ -111,7 +123,9 @@ test(
         const expected = fastJsonPatch.compare(source as object, target as object, tests);
         // Compared as JSON text: key order and all, but -0 as 0 — compare copies values
         // through JSON, which drops the sign.
-        expect(JSON.stringify(patchOf(source, target, tests))).toBe(JSON.stringify(expected));
+        expect(JSON.stringify(patchOf(source, target, tests, false))).toBe(
+          JSON.stringify(expected),
+        );
       }),
       propertyParameters(PROPERTY_RUNS),
     );
@@ -180,12 +194,19 @@ test(
           expect(operations.at(index - 1)).toMatchObject({ op: "test", path: operation.path });
         }
         operations.forEach((operation, index) => {
+          if (operation.op !== "add") return;
+          const previous = operations.at(index - 1);
+          const parent = resolve(source, operation.path.slice(0, operation.path.lastIndexOf("/")));
+          expect(index > 0 && previous?.path === operation.path && "absent" in previous).toBe(
+            !Array.isArray(parent),
+          );
+        });
+        operations.forEach((operation, index) => {
           if (operation.op !== "test") return;
           const next = operations.at(index + 1);
-          expect(next?.op === "replace" || next?.op === "remove").toBe(true);
           expect(next?.path).toBe(operation.path);
-          const guarded = toTree(resolve(source, operation.path)) as Tree;
-          expect(treeEqual(guarded, toTree(operation.value) as Tree)).toBe(true);
+          expect("absent" in operation ? ["add"] : ["replace", "remove"]).toContain(next?.op);
+          expect(holds(source, operation), "a test the source passes").toBe(true);
         });
         const unguarded = patchOf(source, target, false);
         expect(unguarded).toEqual(writes);
@@ -196,6 +217,13 @@ test(
   PROPERTY_TIMEOUT_MS,
 );
 
+// Whether `document` is as `operation` tests it: holds its value, or none if it tests absence.
+function holds(document: unknown, operation: Extract<Guarded, { op: "test" }>): boolean {
+  const held = toTree(resolve(document, operation.path));
+  if ("absent" in operation) return held === undefined;
+  return held !== undefined && treeEqual(held, toTree(operation.value) as Tree);
+}
+
 test(
   "GUARDED: a guarded patch applies only to a document that holds what the source held",
   () => {
@@ -205,9 +233,7 @@ test(
         if (applyTo(other, operations) === undefined) return;
         for (const operation of operations) {
           if (operation.op !== "test") continue;
-          const held = toTree(resolve(other, operation.path));
-          expect(held, "a guarded location exists").toBeDefined();
-          expect(treeEqual(held as Tree, toTree(operation.value) as Tree)).toBe(true);
+          expect(holds(other, operation), "what a test states of the document").toBe(true);
         }
       }),
       propertyParameters(PROPERTY_RUNS),
@@ -234,8 +260,8 @@ test(
     fc.assert(
       fc.property(pairArb, fc.boolean(), tightLimitsArb, ({ source, target }, tests, limits) => {
         const unlimited = patchOf(source, target, tests);
-        const limited = createPatch(source, target, { tests, limits });
-        const parsed = parsePatch(unlimited, limits);
+        const limited = createPatch(source, target, { tests, absenceTests: tests, limits });
+        const parsed = parsePatch(unlimited, limits, { absenceTests: tests });
         // Each outcome has its own oracle: a patch equals the unlimited one, a refusal is a limit's.
         /* oxlint-disable vitest/no-conditional-expect */
         if (limited.ok) {
@@ -279,13 +305,13 @@ test(
         fc.oneof(anythingArb, documentArb),
         fc.boolean(),
         (source, target, tests) => {
-          const result = createPatch(source, target, { tests });
+          const result = createPatch(source, target, { tests, absenceTests: tests });
           if (!result.ok) {
             // oxlint-disable-next-line vitest/no-conditional-expect -- the oracle for a refusal
             expect(result.error).toBeInstanceOf(JsonPatchError);
             return;
           }
-          expect(parsePatch(result.value).ok).toBe(true);
+          expect(parsePatch(result.value, undefined, { absenceTests: tests }).ok).toBe(true);
         },
       ),
       propertyParameters(PROPERTY_RUNS),

@@ -13,7 +13,7 @@ import {
   type JsonValue,
 } from "./index.js";
 import { deepFreeze } from "./test/json-helpers.js";
-import { errorOf } from "./test/results.js";
+import { errorOf, okValue } from "./test/results.js";
 
 function patch(operations: unknown, limits?: Partial<JsonPatchLimits>) {
   const parsed = parsePatch(operations, limits);
@@ -113,6 +113,45 @@ describe("remove, replace, test", () => {
     expect(outcome(apply({}, [{ op: "test", path: "/a", value: null }]))).toMatch(/^TEST_FAILED/);
     expect(outcome(apply({ a: 1 }, [{ op: "test", path: "/a/b", value: 1 }]))).toMatch(
       /^TEST_FAILED/,
+    );
+  });
+});
+
+describe("an absence test", () => {
+  const applyGuarded = (document: unknown, operations: unknown) =>
+    applyPatch(
+      deepFreeze(document) as JsonValue,
+      okValue(parsePatch(operations, undefined, { absenceTests: true })),
+    );
+
+  test.each([
+    ["a missing member", { a: 1 }, "/b"],
+    ["a name objects inherit", {}, "/toString"],
+    ["the index past the end", [1], "/1"],
+    ["the end of an array", [1], "/-"],
+    ["a place with nothing to hold it", {}, "/a/b"],
+    ["a member of a scalar", { a: 1 }, "/a/b"],
+  ])("passes on %s, and changes nothing", (_, document, path) => {
+    const result = applyGuarded(document, [{ op: "test", path, absent: true }]);
+    expect(result.ok && result.value).toBe(document);
+  });
+
+  test.each([
+    ["a member", { a: 1 }, "/a"],
+    ["a member that is null", { a: null }, "/a"],
+    ["an array's index", [1], "/0"],
+    ["the root", null, ""],
+  ])("fails on %s", (_, document, path) => {
+    expect(outcome(applyGuarded(document, [{ op: "test", path, absent: true }]))).toBe(
+      `TEST_FAILED: operation 0: test of ${JSON.stringify(path)} failed`,
+    );
+  });
+
+  test("reads the document the operations before it left", () => {
+    const absent = { op: "test", path: "/a", absent: true };
+    expect(applyGuarded({ a: 1 }, [{ op: "remove", path: "/a" }, absent]).ok).toBe(true);
+    expect(outcome(applyGuarded({}, [{ op: "add", path: "/a", value: 1 }, absent]))).toMatch(
+      /^TEST_FAILED: operation 1/,
     );
   });
 });

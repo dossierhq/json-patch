@@ -8,14 +8,27 @@
 // with no imports of its own, and the syntax stays erasable (no enums, no parameter
 // properties).
 
-import type { applyPatch, createPatch, JsonPatchError, parsePatch } from "../index.js";
+import type {
+  AbsenceTest,
+  applyPatch,
+  CreatePatchOptions,
+  JsonPatchError,
+  JsonPatchResult,
+  Operation,
+  parsePatch,
+} from "../index.js";
 import { containerCounts, deepFreeze } from "./json-helpers.ts";
 import { referenceApply, toTree, treeEqual, type Tree } from "./reference-model.ts";
 
 export interface PatchLibrary {
   readonly parsePatch: typeof parsePatch;
   readonly applyPatch: typeof applyPatch;
-  readonly createPatch: typeof createPatch;
+  // Its widest signature: the oracle passes options it does not know statically.
+  readonly createPatch: (
+    source: unknown,
+    target: unknown,
+    options?: CreatePatchOptions,
+  ) => JsonPatchResult<readonly (Operation | AbsenceTest)[]>;
   readonly JsonPatchError: typeof JsonPatchError;
 }
 
@@ -77,7 +90,7 @@ function hasExactly<A extends string, B extends string>(
 }
 
 /**
- * Parse and apply `patch` to `document` and hold the outcome to the contract:
+ * Parse, with absence tests and without, and apply `patch` to `document`, and hold the outcome to the contract:
  * - nothing is thrown, whatever the patch;
  * - the outcome is the reference model's (src/test/reference-model.ts) — the same result,
  *   or a failure with the same code at the same operation — unless a limit refused it;
@@ -88,24 +101,34 @@ function hasExactly<A extends string, B extends string>(
  * library's precondition, and skipped.
  */
 export function checkCase(document: unknown, patch: unknown, library: PatchLibrary): void {
+  for (const absenceTests of [false, true]) checkMode(document, patch, absenceTests, library);
+}
+
+function checkMode(
+  document: unknown,
+  patch: unknown,
+  absenceTests: boolean,
+  library: PatchLibrary,
+): void {
   const before = toTree(document);
   if (before === undefined) return;
   deepFreeze(document);
   const fingerprint = prototypeFingerprint();
-  const actual = run(document, patch, library);
+  const actual = run(document, patch, absenceTests, library);
   if (actual.ok) {
-    expectSameResult(actual.value, referenceApply(before, patch), patch);
-    // The result shares every container the patch left alone with the document.
-    checkDiff(document, actual.value, library);
+    expectSameResult(actual.value, referenceApply(before, patch, absenceTests), patch);
+    // The result shares every container the patch left alone with the document. Once is
+    // enough: a patch that applies without absence tests applies with them too.
+    if (absenceTests) checkDiff(document, actual.value, library);
   } else if (actual.error.code !== "LIMIT_EXCEEDED") {
-    expectSameFailure(actual.error, referenceApply(before, patch));
+    expectSameFailure(actual.error, referenceApply(before, patch, absenceTests));
   }
   if (!treeEqual(toTree(document) as Tree, before)) fail("the document changed");
   if (prototypeFingerprint() !== fingerprint) fail("a prototype changed");
 }
 
 /**
- * Diff `source` to `target`, with and without tests, and hold the outcome to createPatch's
+ * Diff `source` to `target`, with and without tests (of values and of absence), and hold the outcome to createPatch's
  * contract:
  * - nothing is thrown, whatever the inputs, and a patch that comes back parses;
  * - for two I-JSON documents, the patch comes back (or a limit refused it), and applied to
@@ -122,8 +145,9 @@ export function checkDiff(source: unknown, target: unknown, library: PatchLibrar
   // Both documents I-JSON: the diff must succeed, bar a limit, and round-trip.
   const json = sourceTree !== undefined && targetTree !== undefined ? targetTree : undefined;
   for (const tests of [false, true]) {
-    const diffed = guard(() => library.createPatch(source, target, { tests }));
-    if (diffed.ok) checkPatch(source, target, diffed.value, json, library);
+    const options = { tests, absenceTests: tests };
+    const diffed = guard(() => library.createPatch(source, target, options));
+    if (diffed.ok) checkPatch(source, target, diffed.value, tests, json, library);
     else checkRefusal(diffed.error, json !== undefined);
   }
   if (sourceTree !== undefined && !treeEqual(toTree(source) as Tree, sourceTree)) {
@@ -146,10 +170,11 @@ function checkPatch(
   source: unknown,
   target: unknown,
   patch: unknown,
+  absenceTests: boolean,
   targetTree: Tree | undefined,
   library: PatchLibrary,
 ): void {
-  const parsed = guard(() => library.parsePatch(patch));
+  const parsed = guard(() => library.parsePatch(patch, undefined, { absenceTests }));
   if (!parsed.ok) fail(`the patch does not parse: ${parsed.error.code}`);
   if (targetTree === undefined) return;
   const applied = guard(() => library.applyPatch(source as never, parsed.value));
@@ -177,9 +202,9 @@ function guard<T>(call: () => T): T {
   }
 }
 
-function run(document: unknown, patch: unknown, library: PatchLibrary) {
+function run(document: unknown, patch: unknown, absenceTests: boolean, library: PatchLibrary) {
   return guard(() => {
-    const parsed = library.parsePatch(patch);
+    const parsed = library.parsePatch(patch, undefined, { absenceTests });
     // The document passed toTree, so it is JSON.
     return parsed.ok ? library.applyPatch(document as never, parsed.value) : parsed;
   });

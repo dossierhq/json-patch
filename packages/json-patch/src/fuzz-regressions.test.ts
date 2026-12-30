@@ -137,6 +137,11 @@ describe("the oracle catches", () => {
       removeMissing,
     ],
     [
+      "an absence test accepted without the option",
+      faulty({ parsePatch: (input, limits) => parsePatch(input, limits, { absenceTests: true }) }),
+      () => [{ op: "test", path: "/a", absent: true }],
+    ],
+    [
       "a result that is not JSON",
       faulty({ applyPatch: () => ({ ok: true, value: { a: undefined } as never }) }),
       add,

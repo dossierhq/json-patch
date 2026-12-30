@@ -138,6 +138,11 @@ function malformedOperationArb(wellFormed: fc.Arbitrary<Record<string, unknown>>
     ),
     wellFormed.map((operation) => objectOf([...Object.entries(operation), ["path", 7]])),
     wellFormed.map((operation) => objectOf([...Object.entries(operation), ["xyz", 1]])),
+    // Every op but a test refuses `absent`; a test refuses it beside a value.
+    wellFormed
+      .filter((operation) => !("absent" in operation))
+      .map((operation) => objectOf([...Object.entries(operation), ["absent", true]])),
+    fc.constantFrom(false, null, 1).map((absent) => ({ op: "test", path: "/a", absent })),
     fc.constantFrom("spam", "ADD", "", 1).map((op) => ({ op, path: "/a", value: 1 })),
     fc.constantFrom(null, 1, "add", [], [{ op: "add" }]),
     fc.constant(null).map(() => ({
@@ -244,6 +249,14 @@ function patchFor(document: unknown): fc.Arbitrary<unknown[]> {
         {
           weight: 1,
           arbitrary: fc.record({ op: fc.constant("test"), path: somewhere, value: jsonArb }),
+        },
+        {
+          weight: 1,
+          arbitrary: fc.record({
+            op: fc.constant("test"),
+            path: insertions.length > 0 ? fc.constantFrom(...insertions) : somewhere,
+            absent: fc.constant(true),
+          }),
         },
       ),
     )
