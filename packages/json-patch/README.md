@@ -34,7 +34,7 @@ send(created.value); // frozen; parses under the same limits
 
 ## The contract
 
-- **Two phases.** `parsePatch(input, limits?)` checks everything that does not depend on the
+- **Two phases.** `parsePatch(input, limits?, options?)` checks everything that does not depend on the
   document and takes a private, frozen copy of the patch. `applyPatch(document, patch, limits?)`
   can then only fail for what the document holds. A parsed patch is opaque and cannot be
   forged: `applyPatch` refuses anything `parsePatch` did not return.
@@ -42,7 +42,8 @@ send(created.value); // frozen; parses under the same limits
   thrown. That holds for any input to `parsePatch` (Proxies excepted, since their traps
   run), and for any parsed patch applied to any JSON document.
 - **RFC 6902 semantics.** Operations run in order, each on the result of the ones before it,
-  and the patch applies all or nothing.
+  and the patch applies all or nothing. The one operation beyond the RFC, a
+  [test of absence](#opt-in-a-test-of-absence), is refused unless you opt in to it.
 - **Pure.** `document` is never modified, not even partway through a failed patch.
 - **Copy-on-write.** The result shares with the document every container the patch did not
   change or pass through. Treat both as immutable, or deep-copy the one you mutate.
@@ -102,7 +103,8 @@ A cyclic value is refused as `LIMIT_EXCEEDED`, because it is infinitely deep.
 ## Diversions from the RFCs
 
 Where this library does something other than what an RFC says, it accepts less. It never
-accepts more, and it never gives a different result for a patch it accepts. Every diversion
+accepts more, unless you [opt in](#opt-in-a-test-of-absence), and it never gives a different
+result for a patch it accepts. Every diversion
 has a test. The ones the conformance suite can observe are listed in
 `src/conformance/conformance.test.ts`.
 
@@ -115,6 +117,35 @@ has a test. The ones the conformance suite can observe are listed in
    well-formed UTF-16. RFC 8259 tolerates lone surrogates; RFC 7493 does not.
 3. **Limits.** Anything past a configured limit is `LIMIT_EXCEEDED`, even when the RFC would
    apply it.
+
+### Opt-in: a test of absence
+
+```json
+[
+  { "op": "test", "path": "/users/ada", "absent": true },
+  { "op": "add", "path": "/users/ada", "value": { "name": "Ada" } }
+]
+```
+
+RFC 6902 can test that a location holds a value, never that it holds none. An `add` of an
+object member overwrites one that is already there, so two people who add the same member
+both succeed and the first one's value is lost, with nothing for a patch to say against it.
+
+Two options of the same name, both off by default, add the missing test. `createPatch` writes
+one before every `add` of an object member, and `parsePatch` accepts them:
+
+```ts
+const created = createPatch(before, after, { tests: true, absenceTests: true });
+const parsed = parsePatch(received, undefined, { absenceTests: true });
+```
+
+A `test` with `"absent": true` in place of its `value` passes when the location holds no value
+(no such member, an index past the end, or nothing to hold it) and fails with `TEST_FAILED`
+otherwise. A member that is `null` is a value. A test with both `value` and `absent`, or with
+any `absent` but `true`, is `INVALID_PATCH`. Without the option, so is every `absent`.
+
+An RFC 6902 processor has to refuse such an operation, since a `test` must have a `value`. So
+a patch that holds one fails elsewhere rather than being applied without its check.
 
 ### Where the RFCs leave a choice
 
@@ -240,10 +271,10 @@ What an apply spends stays spent, whether it succeeds or fails.
 
 ## Diff
 
-`createPatch(source, target, { tests?, limits? })` returns the patch that turns `source` into
+`createPatch(source, target, { tests?, absenceTests?, limits? })` returns the patch that turns `source` into
 `target`, or why no patch fits the limits. The contract:
 
-- **Round trip.** The patch parses, and `applyPatch(source, parsed)` is `target`.
+- **Round trip.** The patch parses (with `absenceTests` if it was made with it), and `applyPatch(source, parsed)` is `target`.
 - **fast-json-patch's shape.** Operation for operation, it is what
   [fast-json-patch](https://github.com/Starcounter-Jack/JSON-Patch)'s `compare` (3.1) returns,
   wherever `compare` is right, so moving from one to the other changes no patch:
@@ -251,7 +282,10 @@ What an apply spends stays spent, whether it succeeds or fails.
     in its key order;
   - two containers of one kind are diffed into; any other change replaces the member;
   - with `tests`, every `replace` and `remove` is preceded by a `test` of the value it
-    overwrites. An `add` has nothing to guard.
+    overwrites. An `add` has no value to test.
+- **Guarded adds.** With `absenceTests`, every `add` of an object member is preceded by a
+  test that there is none (see [above](#opt-in-a-test-of-absence)). An `add` into an
+  array overwrites nothing, so it is not guarded. `compare` has no such option.
 - **Stable locations.** A `replace` overwrites in place, an array only loses members from its
   end and only gains them at its end, and no two writes overlap. So every operation's path
   names the same place in `source`, in `target` and in every document between them: no
@@ -303,15 +337,15 @@ whatever a getter does.
 `JsonPatchError` has a `code`, an `operationIndex` (or `null` when the fault is the patch as
 a whole, and always from `createPatch`) and a message.
 
-| Code              | From                        | Means                                                    |
-| ----------------- | --------------------------- | -------------------------------------------------------- |
-| `INVALID_PATCH`   | `parsePatch`                | not an array of well-formed operations (see above)       |
-| `INVALID_POINTER` | `parsePatch`                | a `path` or `from` that is not an RFC 6901 pointer       |
-| `INVALID_VALUE`   | `parsePatch`, `createPatch` | a `value`, or a document, that is not I-JSON             |
-| `LIMIT_EXCEEDED`  | all three                   | a limit of `JsonPatchLimits`                             |
-| `PATH_NOT_FOUND`  | `applyPatch`                | the `path` does not lead where the operation needs it to |
-| `FROM_NOT_FOUND`  | `applyPatch`                | the `from` of a `move` or `copy` does not resolve        |
-| `TEST_FAILED`     | `applyPatch`                | a `test` found a different value, or none                |
+| Code              | From                        | Means                                                                     |
+| ----------------- | --------------------------- | ------------------------------------------------------------------------- |
+| `INVALID_PATCH`   | `parsePatch`                | not an array of well-formed operations (see above)                        |
+| `INVALID_POINTER` | `parsePatch`                | a `path` or `from` that is not an RFC 6901 pointer                        |
+| `INVALID_VALUE`   | `parsePatch`, `createPatch` | a `value`, or a document, that is not I-JSON                              |
+| `LIMIT_EXCEEDED`  | all three                   | a limit of `JsonPatchLimits`                                              |
+| `PATH_NOT_FOUND`  | `applyPatch`                | the `path` does not lead where the operation needs it to                  |
+| `FROM_NOT_FOUND`  | `applyPatch`                | the `from` of a `move` or `copy` does not resolve                         |
+| `TEST_FAILED`     | `applyPatch`                | a `test` found a different value, or none, or a test of absence found one |
 
 A service that races patches against a moving document can treat `PATH_NOT_FOUND`,
 `FROM_NOT_FOUND` and `TEST_FAILED` as "the document moved underneath this edit". Every other
@@ -379,9 +413,10 @@ depends on a random run.
     fast-json-patch's `compare`, byte for byte as JSON (a dev dependency, for this test only).
   - **IDENTITY:** a document against itself or a deep copy is `[]`.
   - **STABLE:** every write names one location in both documents, no two writes overlap, and
-    every `replace` and `remove` is guarded by a `test` of the source's value.
+    every `replace` and `remove` is guarded by a `test` of the source's value, and every `add`
+    of an object member by a test that the source has none.
   - **GUARDED:** a guarded patch applies to another document only if that document holds the
-    source's value at every guarded location.
+    source's value at every guarded location, or none where an `add` was guarded.
   - **LIMITS:** under tight random limits the only new outcome is `LIMIT_EXCEEDED`, and a
     patch comes back exactly when `parsePatch` accepts it under the same limits.
   - **TOTAL** (`fc.anything()` on both sides) and **UNSHARED** (frozen, no container of

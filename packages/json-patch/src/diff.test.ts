@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
   applyPatch,
@@ -6,6 +6,7 @@ import {
   HARD_LIMITS,
   JsonPatchError,
   parsePatch,
+  type AbsenceTest,
   type CreatePatchOptions,
   type JsonPatchLimits,
   type JsonPatchResult,
@@ -13,8 +14,9 @@ import {
   type Operation,
 } from "./index.js";
 import { containerCounts, deepFreeze } from "./test/json-helpers.js";
+import { errorOf, okValue } from "./test/results.js";
 
-function outcome(result: JsonPatchResult<readonly Operation[]>) {
+function outcome(result: JsonPatchResult<readonly (Operation | AbsenceTest)[]>) {
   return result.ok ? result.value : `${result.error.code}: ${result.error.message}`;
 }
 
@@ -23,8 +25,8 @@ function diff(source: unknown, target: unknown, options?: CreatePatchOptions) {
 }
 
 // Parse and apply a patch createPatch made, the way a caller would.
-function applied(source: unknown, operations: readonly Operation[]): JsonValue {
-  const parsed = parsePatch(operations);
+function applied(source: unknown, operations: readonly (Operation | AbsenceTest)[]): JsonValue {
+  const parsed = parsePatch(operations, undefined, { absenceTests: true });
   if (!parsed.ok) throw parsed.error;
   const result = applyPatch(source as JsonValue, parsed.value);
   if (!result.ok) throw result.error;
@@ -139,6 +141,21 @@ describe("the patch", () => {
     const result = applied({ a: {} }, operations) as Record<string, unknown>;
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
     expect(Object.getOwnPropertyDescriptor(result, "__proto__")?.value).toEqual({ polluted: true });
+  });
+
+  test("with absenceTests, guards every add of an object member, and no append", () => {
+    const options = { absenceTests: true };
+    expect(diff({ a: 1, list: [1] }, { a: 2, list: [1, 2], b: { c: 3 } }, options)).toEqual([
+      { op: "add", path: "/list/1", value: 2 },
+      { op: "replace", path: "/a", value: 2 },
+      { op: "test", path: "/b", absent: true },
+      { op: "add", path: "/b", value: { c: 3 } },
+    ]);
+    const guarded = patchOf({}, { a: 1 }, options);
+    expect(applied({}, guarded)).toEqual({ a: 1 });
+    const parsed = okValue(parsePatch(guarded, undefined, options));
+    expect(errorOf(applyPatch({ a: 1 }, parsed)).code).toBe("TEST_FAILED");
+    expect(errorOf(parsePatch(guarded)).code).toBe("INVALID_PATCH");
   });
 
   test("is frozen, all of it, and shares no container with either document", () => {
@@ -316,6 +333,16 @@ describe("what is not JSON", () => {
 });
 
 describe("options", () => {
+  test("leave the patch's type RFC 6902's unless absenceTests is on", () => {
+    expectTypeOf(createPatch({}, {})).toEqualTypeOf<JsonPatchResult<readonly Operation[]>>();
+    expectTypeOf(createPatch({}, {}, { tests: true })).toEqualTypeOf<
+      JsonPatchResult<readonly Operation[]>
+    >();
+    expectTypeOf(createPatch({}, {}, { absenceTests: true })).toEqualTypeOf<
+      JsonPatchResult<readonly (Operation | AbsenceTest)[]>
+    >();
+  });
+
   test("default to no tests and the default limits", () => {
     expect(diff({ a: 1 }, { a: 2 })).toEqual([{ op: "replace", path: "/a", value: 2 }]);
     expect(diff({}, { a: "x".repeat(4 * 1024 * 1024) })).toMatch(/^LIMIT_EXCEEDED/);
@@ -332,7 +359,10 @@ describe("options", () => {
     expect(() => createPatch({}, {}, { limits: new Map() as unknown as JsonPatchLimits })).toThrow(
       TypeError,
     );
-    expect(createPatch({}, {}, { tests: false }).ok).toBe(true);
+    expect(() => createPatch({}, {}, { absenceTests: 1 } as unknown as CreatePatchOptions)).toThrow(
+      new RangeError("The createPatch option absenceTests must be a boolean"),
+    );
+    expect(createPatch({}, {}, { tests: false, absenceTests: false }).ok).toBe(true);
   });
 });
 
@@ -349,6 +379,18 @@ describe("limits", () => {
     expect(diff({ a: 1 }, { a: 2 }, { tests: true, limits: { maxOperations: 1 } })).toBe(
       "LIMIT_EXCEEDED: the patch has more than maxOperations operations",
     );
+  });
+
+  test("an absence test counts as an operation and costs what parsePatch charges for it", () => {
+    const limited = (limits: Partial<JsonPatchLimits>) =>
+      diff({}, { abc: 1 }, { absenceTests: true, limits });
+    expect(limited({ maxOperations: 1 })).toMatch(/^LIMIT_EXCEEDED: the patch has more than/);
+    expect(limited({ maxPointerLength: 3 })).toMatch(/^LIMIT_EXCEEDED: path "\/abc" is longer/);
+    const patch = patchOf({}, { abc: 1 }, { absenceTests: true });
+    for (let maxPatchCost = 1; maxPatchCost < 80; maxPatchCost++) {
+      const fits = createPatch({}, { abc: 1 }, { absenceTests: true, limits: { maxPatchCost } }).ok;
+      expect(fits).toBe(parsePatch(patch, { maxPatchCost }, { absenceTests: true }).ok);
+    }
   });
 
   test("maxPointerLength bounds each path", () => {
@@ -452,7 +494,7 @@ describe("limits", () => {
     ["a root replaced", "old", "new", true],
   ];
 
-  function threshold(outcomes: JsonPatchResult<readonly Operation[]>[]): number {
+  function threshold(outcomes: JsonPatchResult<readonly (Operation | AbsenceTest)[]>[]): number {
     const first = outcomes.findIndex((result) => result.ok);
     expect(first).toBeGreaterThan(0);
     for (const result of outcomes.slice(0, first)) {

@@ -95,6 +95,10 @@ function isRefusal(value: unknown): value is Refusal {
   return value instanceof Refusal;
 }
 
+function testFailed(pathText: string): Refusal {
+  return new Refusal("TEST_FAILED", `test of ${quote(pathText)} failed`);
+}
+
 class PatchState {
   root: JsonValue;
   // The containers this apply made (copy-on-write copies of the document's) and so may
@@ -128,6 +132,7 @@ class PatchState {
         ? this.#move(from, fromText, path, pathText)
         : this.#copy(from, fromText, path, pathText);
     }
+    if (operation.op === "testAbsent") return this.#testAbsent(operation.path, operation.pathText);
     if (operation.op === "test")
       return this.#test(operation.path, operation.pathText, operation.value);
     return this.#place(operation.op, operation.path, operation.pathText, operation.value);
@@ -225,7 +230,13 @@ class PatchState {
     // No value is a value that differs: the test's precondition does not hold.
     const equal = actual === undefined ? false : jsonEqual(actual, expected, this.#budget);
     if (equal === OVER_BUDGET) return this.#over();
-    return equal ? undefined : new Refusal("TEST_FAILED", `test of ${quote(pathText)} failed`);
+    return equal ? undefined : testFailed(pathText);
+  }
+
+  // Absent wherever a `test` of any value would find none: no such member, an index past the
+  // end, or nothing to hold it.
+  #testAbsent(path: PointerTokens, pathText: string): Refusal | undefined {
+    return resolve(this.root, path) === undefined ? undefined : testFailed(pathText);
   }
 
   // RFC 6902 §4.4: a remove from `from`, then an add of the removed value at `path`. The

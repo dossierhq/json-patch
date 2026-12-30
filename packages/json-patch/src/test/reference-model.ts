@@ -113,6 +113,7 @@ const INDEX = /^(0|[1-9][0-9]*)$/;
 
 type Operation =
   | { op: "add" | "replace" | "test"; path: string[]; value: Tree }
+  | { op: "absent"; path: string[] }
   | { op: "remove"; path: string[] }
   | { op: "move" | "copy"; path: string[]; from: string[] };
 
@@ -129,11 +130,12 @@ type Parsed<T> = { ok: true; value: T } | { ok: false; code: string };
 
 const INVALID = { ok: false, code: "INVALID_PATCH" } as const;
 
-function parseOperation(raw: unknown): Parsed<Operation> {
+function parseOperation(raw: unknown, absenceTests: boolean): Parsed<Operation> {
   if (!isPlainObject(raw)) return INVALID;
   const op = readData(raw, "op")?.value;
   if (typeof op !== "string" || !Object.hasOwn(MEMBERS, op)) return INVALID;
-  if (!hasOnlyMembers(raw, MEMBERS[op]!)) return INVALID;
+  const extension = absenceTests && op === "test" ? ["absent"] : [];
+  if (!hasOnlyMembers(raw, [...MEMBERS[op]!, ...extension])) return INVALID;
   const pathText = readData(raw, "path")?.value;
   if (typeof pathText !== "string") return INVALID;
   const path = parsePointer(pathText);
@@ -144,6 +146,10 @@ function parseOperation(raw: unknown): Parsed<Operation> {
 function parseByOp(raw: object, op: string, path: string[]): Parsed<Operation> {
   if (op === "remove") return path.length === 0 ? INVALID : { ok: true, value: { op, path } };
   if (op === "move" || op === "copy") return parseFromOperation(raw, op, path);
+  if (op === "test" && Object.hasOwn(raw, "absent")) {
+    const absent = readData(raw, "absent")?.value === true && !Object.hasOwn(raw, "value");
+    return absent ? { ok: true, value: { op: "absent", path } } : INVALID;
+  }
   return parseValueOperation(raw, op as "add" | "replace" | "test", path);
 }
 
@@ -175,8 +181,15 @@ function parseValueOperation(
   return { ok: true, value: { op, path, value } };
 }
 
-/** Apply `patch` (anything) to `document` (a tree) the way the library's contract says. */
-export function referenceApply(document: Tree, patch: unknown): ReferenceResult {
+/**
+ * Apply `patch` (anything) to `document` (a tree) the way the library's contract says, for a
+ * patch parsed with `absenceTests` or without.
+ */
+export function referenceApply(
+  document: Tree,
+  patch: unknown,
+  absenceTests: boolean,
+): ReferenceResult {
   if (!Array.isArray(patch) || Object.getPrototypeOf(patch) !== Array.prototype) {
     return { ok: false, code: "INVALID_PATCH", index: null };
   }
@@ -187,7 +200,7 @@ export function referenceApply(document: Tree, patch: unknown): ReferenceResult 
   for (let index = 0; index < patch.length; index++) {
     const member = readData(patch, String(index));
     if (member === undefined) return { ok: false, code: "INVALID_PATCH", index: null };
-    const parsed = parseOperation(member.value);
+    const parsed = parseOperation(member.value, absenceTests);
     if (!parsed.ok) return { ok: false, code: parsed.code, index };
     operations.push(parsed.value);
   }
@@ -219,6 +232,7 @@ const STEPS: Handlers = {
     const actual = get(tree, path);
     return actual !== undefined && treeEqual(actual, value) ? { tree } : "TEST_FAILED";
   },
+  absent: (tree, { path }) => (get(tree, path) === undefined ? { tree } : "TEST_FAILED"),
   move: (tree, { from, path }) => move(tree, from, path),
   copy: (tree, { from, path }) => {
     const value = get(tree, from);

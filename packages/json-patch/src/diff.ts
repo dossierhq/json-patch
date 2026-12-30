@@ -14,9 +14,10 @@ import {
   type JsonValue,
 } from "./json-value.js";
 import { Budget, resolveLimits, WorkBudget, type JsonPatchLimits } from "./limits.js";
+import { checkOptionNames, flag } from "./options.js";
 import { escapeToken } from "./pointer.js";
 
-/** A JSON Patch operation, as `createPatch` writes one and `parsePatch` reads one. */
+/** An RFC 6902 operation, as `createPatch` writes one and `parsePatch` reads one. */
 export type Operation =
   | { readonly op: "add"; readonly path: string; readonly value: JsonValue }
   | { readonly op: "remove"; readonly path: string }
@@ -25,13 +26,32 @@ export type Operation =
   | { readonly op: "copy"; readonly path: string; readonly from: string }
   | { readonly op: "test"; readonly path: string; readonly value: JsonValue };
 
+/**
+ * A test that `path` holds no value. This library's extension, not RFC 6902: `createPatch`
+ * writes it and `parsePatch` reads it only under their `absenceTests` options.
+ */
+export interface AbsenceTest {
+  readonly op: "test";
+  readonly path: string;
+  readonly absent: true;
+}
+
 export interface CreatePatchOptions {
   /**
    * Guard every `replace` and `remove` with a `test` of the value it overwrites, so the
    * patch refuses (`TEST_FAILED`) a document that no longer holds what `source` held there.
-   * An `add` has nothing to guard. Default false.
+   * An `add` has no value to test: `absenceTests` guards it. Default false.
    */
   readonly tests?: boolean;
+  /**
+   * Guard every `add` of an object member with a test that there is none
+   * (`{ op: "test", path, absent: true }`), so the patch refuses (`TEST_FAILED`) a document
+   * that has gained that member, which the `add` would overwrite. An `add` into an array
+   * overwrites nothing and is not guarded. The absence test is this library's extension:
+   * `parsePatch` reads the patch only with its own `absenceTests` option, and an RFC 6902
+   * processor refuses it. Default false.
+   */
+  readonly absenceTests?: boolean;
   /**
    * The patch is held to the limits `parsePatch` enforces (`maxOperations`,
    * `maxPointerLength`, `maxDepth`, `maxPatchCost`), so it parses under the same limits; the
@@ -41,7 +61,7 @@ export interface CreatePatchOptions {
   readonly limits?: Partial<JsonPatchLimits>;
 }
 
-const OPTION_NAMES: ReadonlySet<string> = new Set(["tests", "limits"]);
+const OPTION_NAMES: ReadonlySet<string> = new Set(["tests", "absenceTests", "limits"]);
 
 type Refused = { readonly ok: false; readonly error: JsonPatchError };
 
@@ -60,7 +80,8 @@ type Refused = { readonly ok: false; readonly error: JsonPatchError };
  *   `replace` of the member;
  * - numbers compare by value (`-0` equals `0`) and strings by code unit, as `test` does.
  * Where `compare` is wrong, this is not: a changed scalar root is replaced (compare returns
- * no operations), and so is a root whose kind changed.
+ * no operations), and so is a root whose kind changed. `absenceTests` adds operations that
+ * `compare` does not have.
  *
  * Total: any input comes back as a result, never a throw (a Proxy aside, whose traps are
  * its own). `source` and `target` are read as `parsePatch` reads a value, through property
@@ -77,17 +98,26 @@ type Refused = { readonly ok: false; readonly error: JsonPatchError };
 export function createPatch(
   source: unknown,
   target: unknown,
+  options?: CreatePatchOptions & { readonly absenceTests?: false },
+): JsonPatchResult<readonly Operation[]>;
+export function createPatch(
+  source: unknown,
+  target: unknown,
+  options?: CreatePatchOptions,
+): JsonPatchResult<readonly (Operation | AbsenceTest)[]>;
+export function createPatch(
+  source: unknown,
+  target: unknown,
   options: CreatePatchOptions = {},
-): JsonPatchResult<readonly Operation[]> {
-  for (const name of Object.keys(options)) {
-    if (!OPTION_NAMES.has(name)) throw new RangeError(`Unknown createPatch option: ${name}`);
-  }
-  if (options.tests !== undefined && typeof options.tests !== "boolean") {
-    throw new RangeError("The createPatch option tests must be a boolean");
-  }
+): JsonPatchResult<readonly (Operation | AbsenceTest)[]> {
+  checkOptionNames(options, OPTION_NAMES, "createPatch");
+  const guards = {
+    tests: flag(options.tests, "tests", "createPatch"),
+    absenceTests: flag(options.absenceTests, "absenceTests", "createPatch"),
+  };
   const limits = resolveLimits(options.limits);
   const budget = new WorkBudget(limits);
-  const writer = new PatchWriter(limits, options.tests === true, budget);
+  const writer = new PatchWriter(limits, guards, budget);
   const refused = diffRoots(source, target, writer, budget);
   return refused ?? ok(writer.finish());
 }
@@ -287,7 +317,7 @@ class Walk {
 
   #appendMembers(frame: Frame): Refused | undefined {
     for (let index = frame.sourceCount; index < frame.targetCount; index++) {
-      const added = this.#addMember(frame, String(index));
+      const added = this.#addMember(frame, String(index), false);
       if (added !== undefined) return added;
     }
     return undefined;
@@ -298,17 +328,19 @@ class Walk {
       // A key `source` lists was visited already; a non-enumerable member is no member.
       if (isOwnEnumerable(frame.source, key)) continue;
       if (!this.#budget.chars(key.length)) return overBudget(this.#budget);
-      const added = this.#addMember(frame, key);
+      const added = this.#addMember(frame, key, true);
       if (added !== undefined) return added;
     }
     return undefined;
   }
 
-  #addMember(frame: Frame, key: string): Refused | undefined {
+  // `overwrites`: whether the add would take the place of a member already there, as it does
+  // in an object; into an array it inserts.
+  #addMember(frame: Frame, key: string, overwrites: boolean): Refused | undefined {
     const pointer = childPointer(frame, key);
     const after = memberOf(frame.target, key);
     if (kindOf(after) === undefined) return notJson("target", pointer);
-    return this.#writer.added(pointer, frame.depth + 1, after);
+    return this.#writer.added(pointer, frame.depth + 1, after, overwrites);
   }
 }
 
@@ -342,6 +374,16 @@ const OPERATION_COST: ReadonlyMap<Operation["op"], number> = new Map([
   ["remove", operationCost("remove", ["op", "path"])],
 ]);
 
+// And its `true`.
+const ABSENCE_TEST_COST = operationCost("test", ["op", "path", "absent"]) + 1;
+
+interface Guards {
+  readonly tests: boolean;
+  readonly absenceTests: boolean;
+}
+
+type ValueOperation = Extract<Operation, { readonly value: JsonValue }>;
+
 const NO_VALUE: unique symbol = Symbol("no value");
 
 // The patch as it is written, held to the limits parsePatch holds it to, each checked
@@ -350,15 +392,17 @@ const NO_VALUE: unique symbol = Symbol("no value");
 // patch parses under a maxPatchCost exactly when it fits here. Copying a value into the
 // patch is the diff's work too, so it is charged to `work` as the walk's reads are.
 class PatchWriter {
-  readonly #operations: Operation[] = [];
+  readonly #operations: (Operation | AbsenceTest)[] = [];
   readonly #limits: JsonPatchLimits;
   readonly #tests: boolean;
+  readonly #absenceTests: boolean;
   readonly #cost: Budget;
   readonly #work: WorkBudget;
 
-  constructor(limits: JsonPatchLimits, tests: boolean, work: WorkBudget) {
+  constructor(limits: JsonPatchLimits, guards: Guards, work: WorkBudget) {
     this.#limits = limits;
-    this.#tests = tests;
+    this.#tests = guards.tests;
+    this.#absenceTests = guards.absenceTests;
     this.#work = work;
     this.#cost = new Budget(limits.maxPatchCost);
     const chargedArray = this.#cost.charge(1);
@@ -377,14 +421,22 @@ class PatchWriter {
     return guarded ?? this.#write("remove", pointer, depth, NO_VALUE, "source");
   }
 
-  /** The member at `pointer`, `after`, is new. */
-  added(pointer: string, depth: number, after: unknown): Refused | undefined {
-    return this.#write("add", pointer, depth, after, "target");
+  /** The member at `pointer`, `after`, is new. `overwrites`: an add there could replace one. */
+  added(pointer: string, depth: number, after: unknown, overwrites: boolean): Refused | undefined {
+    const guarded = this.#absenceTests && overwrites ? this.#writeAbsenceTest(pointer) : undefined;
+    return guarded ?? this.#write("add", pointer, depth, after, "target");
   }
 
-  finish(): readonly Operation[] {
+  finish(): readonly (Operation | AbsenceTest)[] {
     assert(this.#operations.length <= this.#limits.maxOperations, "a patch fits maxOperations");
     return Object.freeze(this.#operations);
+  }
+
+  // The add that follows, at the same path, is what refuses a path or an operation too many.
+  #writeAbsenceTest(pointer: string): Refused | undefined {
+    if (!this.#cost.charge(ABSENCE_TEST_COST + pointer.length)) return overCost();
+    this.#operations.push(Object.freeze({ op: "test", path: pointer, absent: true }));
+    return undefined;
   }
 
   #write(
@@ -408,7 +460,8 @@ class PatchWriter {
     const maxDepth = op === "test" ? this.#limits.maxDepth : this.#limits.maxDepth - depth;
     const imported = importValue(value, this.#cost, maxDepth, this.#work);
     if (imported.ok) {
-      this.#operations.push(Object.freeze({ op, path: pointer, value: imported.value }));
+      const operation: ValueOperation = { op, path: pointer, value: imported.value };
+      this.#operations.push(Object.freeze(operation));
       return undefined;
     }
     // A failed work charge ends the diff, so a recorded one is this copy's.

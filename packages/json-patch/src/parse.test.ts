@@ -6,12 +6,14 @@ import {
   applyPatch,
   JsonPatchInvariantError,
   parsePatch,
+  type JsonPatchLimits,
   type JsonValue,
   type ParsedPatch,
+  type ParsePatchOptions,
 } from "./index.js";
 
-function refusal(input: unknown, limits?: Parameters<typeof parsePatch>[1]) {
-  const result = parsePatch(input, limits);
+function refusal(input: unknown, limits?: Partial<JsonPatchLimits>, options?: ParsePatchOptions) {
+  const result = parsePatch(input, limits, options);
   return result.ok ? "accepted" : `${result.error.code}: ${result.error.message}`;
 }
 
@@ -238,6 +240,62 @@ describe("the patch's cost", () => {
     const value = "x".repeat(1000);
     expect(refusal([{ op: "add", path: "/a", value }], { maxPatchCost: 1000 })).toMatch(
       /^LIMIT_EXCEEDED/,
+    );
+  });
+});
+
+describe("an absence test", () => {
+  const absenceTest = { op: "test", path: "/a", absent: true };
+  const optedIn = (operation: unknown, limits?: Partial<JsonPatchLimits>) =>
+    refusal([operation], limits, { absenceTests: true });
+
+  test("is refused, as any member a test does not define, unless opted in to", () => {
+    const refused =
+      'INVALID_PATCH: operation 0: operation has a member "absent" its op does not define';
+    expect(refusal([absenceTest])).toBe(refused);
+    expect(refusal([absenceTest], undefined, {})).toBe(refused);
+    expect(refusal([absenceTest], undefined, { absenceTests: false })).toBe(refused);
+    expect(refusal([{ ...absenceTest, value: 1 }])).toBe(refused);
+    expect(optedIn(absenceTest)).toBe("accepted");
+  });
+
+  test("leaves every other operation as it was", () => {
+    expect(optedIn({ op: "test", path: "/a", value: null })).toBe("accepted");
+    expect(optedIn({ op: "test", path: "/a" })).toBe(
+      'INVALID_PATCH: operation 0: operation has no "value" member',
+    );
+    expect(optedIn({ op: "add", path: "/a", value: 1, absent: true })).toBe(
+      'INVALID_PATCH: operation 0: operation has a member "absent" its op does not define',
+    );
+  });
+
+  test("has absent: true, and no value", () => {
+    const notTrue = 'INVALID_PATCH: operation 0: "absent" is not true';
+    expect(optedIn({ op: "test", path: "/a", absent: false })).toBe(notTrue);
+    expect(optedIn({ op: "test", path: "/a", value: 1, absent: false })).toBe(notTrue);
+    expect(optedIn({ ...absenceTest, value: 1 })).toBe(
+      'INVALID_PATCH: operation 0: operation has both "value" and "absent"',
+    );
+  });
+
+  test("costs its members' names, its strings and its true", () => {
+    // The array, the operation, "op", "path" and "absent", "test", "/a", and true:
+    // 1 + 1 + 2 + 4 + 6 + 5 + 3 + 1.
+    expect(optedIn(absenceTest, { maxPatchCost: 23 })).toBe("accepted");
+    expect(optedIn(absenceTest, { maxPatchCost: 22 })).toBe(
+      "LIMIT_EXCEEDED: operation 0: the patch costs more than maxPatchCost",
+    );
+  });
+});
+
+describe("options", () => {
+  test("out of range are a caller bug, and throw", () => {
+    expect(() => parsePatch([], undefined, { absent: true } as ParsePatchOptions)).toThrow(
+      new RangeError("Unknown parsePatch option: absent"),
+    );
+    const notBoolean = { absenceTests: 1 } as unknown as ParsePatchOptions;
+    expect(() => parsePatch([], undefined, notBoolean)).toThrow(
+      new RangeError("The parsePatch option absenceTests must be a boolean"),
     );
   });
 });

@@ -1,7 +1,9 @@
 import { assert } from "./assert.js";
+import type { Operation } from "./diff.js";
 import { fail, ok, quote, type JsonPatchResult } from "./errors.js";
 import { dataMember, importValue, kindOf, type JsonValue } from "./json-value.js";
 import { Budget, resolveLimits, type JsonPatchLimits } from "./limits.js";
+import { checkOptionNames, flag } from "./options.js";
 import { isStrictlyInside, parsePointer, type PointerTokens } from "./pointer.js";
 
 /** An operation as `applyPatch` runs it: its pointers parsed, its value a frozen copy. */
@@ -11,6 +13,11 @@ export type ParsedOperation =
       readonly path: PointerTokens;
       readonly pathText: string;
       readonly value: JsonValue;
+    }
+  | {
+      readonly op: "testAbsent";
+      readonly path: PointerTokens;
+      readonly pathText: string;
     }
   | { readonly op: "remove"; readonly path: PointerTokens; readonly pathText: string }
   | {
@@ -55,19 +62,42 @@ const OPERATION_MEMBERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ["test", new Set(["op", "path", "value"])],
 ]);
 
+// The same for a caller that opted in to absence tests (see parseAbsenceTest).
+const OPERATION_MEMBERS_WITH_ABSENT: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ...OPERATION_MEMBERS,
+  ["test", new Set(["op", "path", "value", "absent"])],
+]);
+
+export interface ParsePatchOptions {
+  /**
+   * Accept a test that a location holds no value, `{ op: "test", path, absent: true }`,
+   * which `createPatch` writes under its option of the same name. It is an extension of this
+   * library's, not RFC 6902, so without this it is refused like any member a `test` does not
+   * define (`INVALID_PATCH`). Default false.
+   */
+  readonly absenceTests?: boolean;
+}
+
+const OPTION_NAMES: ReadonlySet<string> = new Set(["absenceTests"]);
+
 /**
  * Check `input` — typically what `JSON.parse` made of a patch someone sent — and take a
  * private, frozen copy of it to apply. Everything that does not depend on the document is
  * refused here, so `applyPatch` only ever refuses a patch for what the document holds.
  *
  * Never throws for any `input` (a Proxy aside, whose traps are its own): a bad patch comes
- * back as a `JsonPatchError`. A limit out of range is a caller bug, and throws a
- * `RangeError`; limits that are not a plain object throw a `TypeError`.
+ * back as a `JsonPatchError`. A limit or an option out of range is a caller bug, and throws
+ * a `RangeError`; limits that are not a plain object throw a `TypeError`.
  */
 export function parsePatch(
   input: unknown,
   limits?: Partial<JsonPatchLimits>,
+  options: ParsePatchOptions = {},
 ): JsonPatchResult<ParsedPatch> {
+  checkOptionNames(options, OPTION_NAMES, "parsePatch");
+  const membersByOp = flag(options.absenceTests, "absenceTests", "parsePatch")
+    ? OPERATION_MEMBERS_WITH_ABSENT
+    : OPERATION_MEMBERS;
   const resolved = resolveLimits(limits);
   if (kindOf(input) !== "array") return fail("INVALID_PATCH", null, "a patch is not an array");
   const source = input as unknown[];
@@ -86,7 +116,7 @@ export function parsePatch(
     if (member === undefined) {
       return fail("INVALID_PATCH", null, "a patch is an array with holes or extra members");
     }
-    const parsed = parseOperation(member.value, index, resolved, budget);
+    const parsed = parseOperation(member.value, index, membersByOp, resolved, budget);
     if (!parsed.ok) return parsed;
     operations.push(parsed.value);
   }
@@ -99,12 +129,13 @@ export function parsePatch(
 function parseOperation(
   raw: unknown,
   index: number,
+  membersByOp: ReadonlyMap<string, ReadonlySet<string>>,
   limits: JsonPatchLimits,
   budget: Budget,
 ): JsonPatchResult<ParsedOperation> {
   if (kindOf(raw) !== "object") return fail("INVALID_PATCH", index, "operation is not an object");
   const source = raw as object;
-  const op = readOp(source, index);
+  const op = readOp(source, index, membersByOp);
   if (!op.ok) return op;
   const refusal = checkMembers(source, op.value.members, index, budget);
   if (refusal !== undefined) return refusal;
@@ -118,20 +149,48 @@ function parseOperation(
   if (kind === "move" || kind === "copy") {
     return parseFromOperation(kind, source, path.value, index, limits, budget);
   }
+  // checkMembers let `absent` through only on a test, and only when opted in to.
+  const absent = dataMember(source, "absent");
+  if (absent !== undefined) {
+    return parseAbsenceTest(absent.value, source, path.value, index, budget);
+  }
   return parseValueOperation(kind, source, path.value, index, limits, budget);
+}
+
+// `{ op: "test", path, absent: true }`: a test that `path` holds no value. RFC 6902 has no
+// such test, so only a caller that opted in gets here. An RFC processor has to refuse it for
+// the `value` it lacks, rather than skip the check.
+function parseAbsenceTest(
+  absent: unknown,
+  source: object,
+  path: Pointer,
+  index: number,
+  budget: Budget,
+): JsonPatchResult<ParsedOperation> {
+  if (absent !== true) {
+    return fail("INVALID_PATCH", index, '"absent" is not true');
+  }
+  if (dataMember(source, "value") !== undefined) {
+    return fail("INVALID_PATCH", index, 'operation has both "value" and "absent"');
+  }
+  if (!budget.charge(1)) {
+    return fail("LIMIT_EXCEEDED", index, "the patch costs more than maxPatchCost");
+  }
+  return ok(Object.freeze({ op: "testAbsent", path: path.tokens, pathText: path.text }));
 }
 
 // The operation's `op`, and the members it defines.
 function readOp(
   source: object,
   index: number,
-): JsonPatchResult<{ op: ParsedOperation["op"]; members: ReadonlySet<string> }> {
+  membersByOp: ReadonlyMap<string, ReadonlySet<string>>,
+): JsonPatchResult<{ op: Operation["op"]; members: ReadonlySet<string> }> {
   const op = dataMember(source, "op")?.value;
   if (op === undefined) return fail("INVALID_PATCH", index, 'operation has no "op" member');
   if (typeof op !== "string") return fail("INVALID_PATCH", index, "unknown op (not a string)");
-  const members = OPERATION_MEMBERS.get(op);
+  const members = membersByOp.get(op);
   if (members === undefined) return fail("INVALID_PATCH", index, `unknown op ${quote(op)}`);
-  return ok({ op: op as ParsedOperation["op"], members });
+  return ok({ op: op as Operation["op"], members });
 }
 
 function parseRemove(path: Pointer, index: number): JsonPatchResult<ParsedOperation> {
@@ -163,7 +222,7 @@ function checkMembers(
     if (dataMember(source, key) === undefined) {
       return fail("INVALID_PATCH", index, `operation member ${quote(key)} is not a data property`);
     }
-    // Stryker disable next-line BlockStatement: a member name is at most 5 units and never the
+    // Stryker disable next-line BlockStatement: a member name is at most 6 units and never the
     // last charge: when it would not fit, a later one (op name, pointer) cannot fit either.
     if (!budget.charge(key.length)) {
       return fail("LIMIT_EXCEEDED", index, "the patch costs more than maxPatchCost");
